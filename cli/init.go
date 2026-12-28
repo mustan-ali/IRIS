@@ -33,13 +33,21 @@ fi
 
 # a non-interactive shell (tool runners sourcing rc files, scripts) has no
 # prompt to complete, and exec'ing here would seize the tty from the real iris
-if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$ZSH_EXECUTION_STRING" ]; then
+# Herdr finds a pane's agent by the pane's process; exec'ing here would make
+# iris that process and hide the shell and the agent behind it
+if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$ZSH_EXECUTION_STRING" ] && [ "${HERDR_ENV:-}" != "1" ]; then
     export IRIS_ACTIVE_SHELL="zsh"
     if [ -n "$FNM_MULTISHELL_PATH" ]; then
         path=(${path:#*fnm_multishells*})
         unset FNM_MULTISHELL_PATH
     fi
     exec iris
+fi
+
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor,
+# so the prompt hook must not be installed
+if [ -n "$IRIS_FD" ]; then
+    { true >&"$IRIS_FD"; } 2>/dev/null || unset IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
 fi
 
 # Iris Autocomplete Hook
@@ -54,6 +62,10 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     print -u $IRIS_FD -N -r -- "IRIS_CWD:$PWD" 2>/dev/null
   }
 
+  _iris_send_shell() {
+    print -u $IRIS_FD -N -r -- "IRIS_SHELL:zsh:$$" 2>/dev/null
+  }
+
   _iris_send_aliases() {
     local a
     a="$(alias -L 2>/dev/null)"
@@ -65,14 +77,17 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
 
   _iris_precmd() {
     local iris_exit_code=$?
+    _iris_send_shell
     _iris_sync_cwd
     _iris_send_aliases
     print -u $IRIS_FD -N -r -- "IRIS_CMD_STOP:$iris_exit_code" 2>/dev/null
   }
 
   _iris_preexec() {
-    print -u $IRIS_FD -N -r -- "IRIS_CMD_START" 2>/dev/null
+    print -u $IRIS_FD -N -r -- "IRIS_CMD_START:$1" 2>/dev/null
   }
+
+  _iris_send_shell
 
   autoload -Uz add-zle-hook-widget
   autoload -Uz add-zsh-hook
@@ -94,7 +109,9 @@ fi
 
 # a non-interactive shell (tool runners sourcing rc files, scripts) has no
 # prompt to complete, and exec'ing here would seize the tty from the real iris
-if [[ $- == *i* ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$BASH_EXECUTION_STRING" ]; then
+# Herdr finds a pane's agent by the pane's process; exec'ing here would make
+# iris that process and hide the shell and the agent behind it
+if [[ $- == *i* ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$BASH_EXECUTION_STRING" ] && [ "${HERDR_ENV:-}" != "1" ]; then
     export IRIS_ACTIVE_SHELL="bash"
     if [ -n "$FNM_MULTISHELL_PATH" ]; then
         PATH="${PATH//:$FNM_MULTISHELL_PATH\/bin:/:}"
@@ -105,6 +122,12 @@ if [[ $- == *i* ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] &&
         unset FNM_MULTISHELL_PATH
     fi
     exec iris
+fi
+
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor,
+# so the prompt hook must not be installed
+if [ -n "$IRIS_FD" ]; then
+    { true >&"$IRIS_FD"; } 2>/dev/null || unset IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
 fi
 
 # Iris Autocomplete Hook
@@ -121,27 +144,82 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     fi
   }
 
+  _iris_exit_code=0
+  _iris_exit_saved=0
+
+  _iris_save_exit() {
+    _iris_exit_code=$?
+    _iris_exit_saved=1
+  }
+
+  _iris_ensure_precmd() {
+    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
+      local last_idx=$(( ${#PROMPT_COMMAND[@]} - 1 ))
+      local first="${PROMPT_COMMAND[0]-}"
+      local last="${PROMPT_COMMAND[$last_idx]-}"
+      local ok=0
+      if (( ${#PROMPT_COMMAND[@]} == 1 )) && [[ "$first" == "_iris_precmd" ]]; then
+        ok=1
+      elif (( ${#PROMPT_COMMAND[@]} > 1 )) && [[ "$first" == "_iris_save_exit" ]] && [[ "$last" == "_iris_precmd" ]]; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        local -a filtered=()
+        local item
+        for item in "${PROMPT_COMMAND[@]}"; do
+          [[ "$item" == "_iris_save_exit" || "$item" == "_iris_precmd" ]] && continue
+          filtered+=("$item")
+        done
+        if (( ${#filtered[@]} > 0 )); then
+          PROMPT_COMMAND=("_iris_save_exit" "${filtered[@]}" "_iris_precmd")
+        else
+          PROMPT_COMMAND=("_iris_precmd")
+        fi
+      fi
+    elif [[ "${PROMPT_COMMAND-}" != "_iris_precmd" ]] && { [[ "${PROMPT_COMMAND-}" != "_iris_save_exit;"* ]] || [[ "${PROMPT_COMMAND-}" != *";_iris_precmd" ]]; }; then
+      local pc="${PROMPT_COMMAND-}"
+      pc="${pc#_iris_save_exit;}"
+      pc="${pc%%;_iris_precmd}"
+      pc="${pc#_iris_precmd}"
+      if [[ -n "$pc" ]]; then
+        PROMPT_COMMAND="_iris_save_exit;$pc;_iris_precmd"
+      else
+        PROMPT_COMMAND="_iris_precmd"
+      fi
+    fi
+  }
+
+  _iris_ready=0
   _iris_bash_cmd_start() {
+    _iris_ensure_precmd
+    # DEBUG also fires for prompt hooks and each part of a compound command.
+    (( _iris_ready )) || return 0
+    _iris_ready=0
+    [[ $BASH_COMMAND == _iris_precmd || $BASH_COMMAND == _iris_save_exit ]] && return 0
     printf 'IRIS_CMD_START\0' >&$IRIS_FD 2>/dev/null
   }
 
-  _iris_send_line() {
-    if [[ "$READLINE_LINE" != "$_iris_last_line" ]]; then
-      _iris_last_line="$READLINE_LINE"
-      printf 'IRIS_LINE:%%d:%%s\0' "$READLINE_POINT" "$READLINE_LINE" >&$IRIS_FD 2>/dev/null
-    fi
+  _iris_send_shell() {
+    printf 'IRIS_SHELL:bash:%%d\0' "$$" >&$IRIS_FD 2>/dev/null
   }
 
   _iris_precmd() {
     local iris_exit_code=$?
+    if (( _iris_exit_saved )); then
+      iris_exit_code=$_iris_exit_code
+      _iris_exit_saved=0
+    fi
+    _iris_send_shell
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
     _iris_send_aliases
+    _iris_ready=1
     printf 'IRIS_CMD_STOP:%%d\0' "$iris_exit_code" >&$IRIS_FD 2>/dev/null
   }
 
+  _iris_send_shell
   trap '_iris_bash_cmd_start' DEBUG
-  PROMPT_COMMAND="_iris_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-  bind -x '"\e[200~": _iris_send_line' 2>/dev/null
+  _iris_ensure_precmd
+  # leave \e[200~ to readline so pre-paste READLINE_LINE doesn't overwrite wrapper's naiveBuffer
 fi
 `)
 		case "fish":
@@ -161,7 +239,9 @@ end
 
 # a non-interactive shell (tool runners sourcing rc files, scripts) has no
 # prompt to complete, and exec'ing here would seize the tty from the real iris
-if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q IRIS_RESCUE
+# Herdr finds a pane's agent by the pane's process; exec'ing here would make
+# iris that process and hide the shell and the agent behind it
+if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q IRIS_RESCUE; and test "$HERDR_ENV" != "1"
     set -gx IRIS_ACTIVE_SHELL "fish"
     if set -q FNM_MULTISHELL_PATH
         set -l fnm_idx (contains -i $FNM_MULTISHELL_PATH $fish_user_paths)
@@ -171,6 +251,15 @@ if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q
         set -e FNM_MULTISHELL_PATH
     end
     exec iris
+end
+
+# Fish can reuse a stale descriptor number for an internal handle.
+if set -q IRIS_FD
+    if test -d /proc/self/fd; and not test -p /proc/self/fd/$IRIS_FD
+        set -e IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+    else if test -d /dev/fd; and not test -e /dev/fd/$IRIS_FD
+        set -e IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+    end
 end
 
 # Iris Autocomplete Hook
@@ -186,6 +275,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
     end
 
     function _iris_fish_precmd --on-event fish_prompt
+        printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
         printf "IRIS_CWD:%%s\x00" "$PWD" >&$IRIS_FD 2>/dev/null
 
         # fish abbr is builtin and faster, so we check it first
@@ -206,12 +296,29 @@ if set -q IRIS_PID; and set -q IRIS_FD
         end
     end
     function _iris_fish_preexec --on-event fish_preexec
-        printf "IRIS_CMD_START\x00" >&$IRIS_FD 2>/dev/null
+        printf "IRIS_CMD_START:%%s\x00" "$argv[1]" >&$IRIS_FD 2>/dev/null
     end
+    printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
 end
 `, disableFishAutosuggest)
 		}
 	},
+}
+
+// fishEvalCmd loads the fish integration with eval, which keeps the shell's stdin.
+// `iris init fish | source` runs the script with the pipe as stdin, so the
+// `test -t 0` autostart guard is always false and iris never starts.
+const fishEvalCmd = `eval (iris init fish | string collect)`
+
+const legacyFishEvalCmd = `iris init fish | source`
+
+// migrateFishEvalCmd rewrites the integration line written by older versions of
+// `iris setup`. It reports false when content has no such line.
+func migrateFishEvalCmd(content string) (string, bool) {
+	if !strings.Contains(content, legacyFishEvalCmd) {
+		return content, false
+	}
+	return strings.ReplaceAll(content, legacyFishEvalCmd, fishEvalCmd), true
 }
 
 var SetupCmd = &cobra.Command{
@@ -260,14 +367,20 @@ var SetupCmd = &cobra.Command{
 			evalCmd = `eval "$(iris init bash)"`
 		case "fish":
 			configFile = filepath.Join(shell.GetFishConfigDir(), "config.fish")
-			evalCmd = `iris init fish | source`
+			evalCmd = fishEvalCmd
 		default:
 			fmt.Printf("Unsupported shell: %s. Please add iris init manually.\n", shellName)
 			return
 		}
 
 		content, readErr := os.ReadFile(configFile)
-		if strings.Contains(string(content), "iris init") {
+		if migrated, ok := migrateFishEvalCmd(string(content)); shellName == "fish" && ok {
+			if writeErr := os.WriteFile(configFile, []byte(migrated), 0644); writeErr != nil {
+				fmt.Printf("Failed to update %s: %v\n", configFile, writeErr)
+				return
+			}
+			fmt.Printf("✓ Updated iris integration in %s to %s\n", configFile, fishEvalCmd)
+		} else if strings.Contains(string(content), "iris init") {
 			fmt.Printf("Iris is already configured in %s\n", configFile)
 		} else {
 			var newContent string
@@ -302,6 +415,8 @@ mode = "last"
 debug = false
 expand-alias = true
 auto-execute = false
+auto-close = false
+spec-in-history = true
 navigate-closed = "history"
 
 [ui]

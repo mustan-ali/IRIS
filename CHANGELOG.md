@@ -2,6 +2,80 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.8.3](https://github.com/versenilvis/iris/releases/tag/v0.8.3) - 2026-12-11
+
+### Bug fixes
+
+- Restore follow-up suggestions after Tab ([#208](https://github.com/versenilvis/iris/issues/208)) ([bdb682](https://github.com/versenilvis/iris/commit/bdb68203f7876f36a051b36ac4bc42d1620fff28))
+
+### Features
+
+- Improve context-aware shell completions ([#209](https://github.com/versenilvis/iris/issues/209)) ([10bb06](https://github.com/versenilvis/iris/commit/10bb06b84769e2bccbb6785fa26826ab6c7cb827))
+
+## [v0.8.2](https://github.com/versenilvis/iris/releases/tag/v0.8.2) - 2026-12-06
+
+### Bug fixes
+
+- Ignore a closed IRIS_FD inherited by a nested shell ([#200](https://github.com/versenilvis/iris/issues/200)) ([123f0a](https://github.com/versenilvis/iris/commit/123f0ade2c58c0d7e218a12298cf1641afe5a8b4))
+- Iris doesn't show pasted command in bash ([#203](https://github.com/versenilvis/iris/issues/203)) ([52bb8f](https://github.com/versenilvis/iris/commit/52bb8fb46898e11d88f8645211f439bc162a4565))
+- Resolve directory tab refresh and ctrl+f ghost text ([#204](https://github.com/versenilvis/iris/issues/204)) ([cac68e](https://github.com/versenilvis/iris/commit/cac68e5ef8b3a53ceabbb58a0c690778f259f77c))
+
+### Documentation
+
+- Chinese docs ([bd4ed8](https://github.com/versenilvis/iris/commit/bd4ed869d906a0036d349347bafc85a5399355ac))
+- Add chinese doc link ([ce4807](https://github.com/versenilvis/iris/commit/ce48071411734a8901c492db3e9fc06c707020bd))
+
+### Features
+
+- Spec-in-history config option ([#202](https://github.com/versenilvis/iris/issues/202)) ([50d27b](https://github.com/versenilvis/iris/commit/50d27bd38b4262d5b956d113f22b8ecdd1ec2730))
+- Preview on first esc, close menu on second time ([#205](https://github.com/versenilvis/iris/issues/205)) ([7403c4](https://github.com/versenilvis/iris/commit/7403c4aa291da53710c0c2b52a00572654e07708))
+- Preserve iris session and state across shell switches ([#206](https://github.com/versenilvis/iris/issues/206)) ([121492](https://github.com/versenilvis/iris/commit/121492c4e8146aacf0e0b3841284f9a1c5eac89b))
+
+## [v0.8.1](https://github.com/versenilvis/iris/releases/tag/v0.8.1) - 2026-11-20
+
+### Features
+
+- Boost prefix-matched spec suggestions in history mode ([#193](https://github.com/versenilvis/iris/issues/193)) ([9a2f7a](https://github.com/versenilvis/iris/commit/9a2f7a4a7c6005cec406db443e35d66c92bef5ae))
+
+## [v0.8.0](https://github.com/versenilvis/iris/releases/tag/v0.8.0) - 2026-11-07
+
+### Bug fixes
+
+- Stop infinitely suggesting the same argument w/ self-referencing aliases ([#189](https://github.com/versenilvis/iris/issues/189)) ([d9402b](https://github.com/versenilvis/iris/commit/d9402b392bab507a4c275587efd2ebdb082750eb))
+
+### Features
+
+- Smart input, spec generator, and on-demand ai ([#191](https://github.com/versenilvis/iris/issues/191)) ([a7ad70](https://github.com/versenilvis/iris/commit/a7ad70a2cefbf70383d024f7eb0aa9fa9445674c))
+
+## [v0.7.6](https://github.com/versenilvis/iris/releases/tag/v0.7.6) - 2026-10-29
+
+### Bug fixes
+
+- Honor expand-alias in the suggestion menu ([#188](https://github.com/versenilvis/iris/issues/188)) ([42feeb](https://github.com/versenilvis/iris/commit/42feeb179398e7c614e625d26e8d516bb9b1b50a))
+
+## [v0.7.5](https://github.com/versenilvis/iris/releases/tag/v0.7.5) - 2026-10-27
+
+### Bug fixes
+
+- Prevent bottom-row menu clearing from erasing commands ([#180](https://github.com/versenilvis/iris/issues/180)) ([31d2cf](https://github.com/versenilvis/iris/commit/31d2cfdb7091430d5f84d43344df62c02ff1b5a5))
+- Load fish integration with eval so autostart runs ([#185](https://github.com/versenilvis/iris/issues/185)) ([f94cab](https://github.com/versenilvis/iris/commit/f94cabecfeff7d8da3ca587dfebbc6a0938a1156))
+- Keep bash bracketed paste working ([#184](https://github.com/versenilvis/iris/issues/184)) ([83c57b](https://github.com/versenilvis/iris/commit/83c57ba41abc9a365d643313c6c94fc6e868ccfa))
+- Support Kitty keyboard protocol and prevent command active freeze ([#186](https://github.com/versenilvis/iris/issues/186)) ([3b7678](https://github.com/versenilvis/iris/commit/3b7678f83462fedf4960eae9560fd6d5c6c2ba7b))
+
+## [v0.7.4](https://github.com/versenilvis/iris/releases/tag/v0.7.4) - 2026-10-17
+
+### Bug fixes
+
+- Prevent IRIS autocomplete overlay from drawing over command text (also cleanup ghost text) ([#178](https://github.com/versenilvis/iris/issues/178)) ([4c7d66](https://github.com/versenilvis/iris/commit/4c7d665e0fcde4089f8a33f760510195d39dd414))
+
+### Documentation
+
+- Replace fixed dimensions with fluid width ([#177](https://github.com/versenilvis/iris/issues/177)) ([38215d](https://github.com/versenilvis/iris/commit/38215d7a0c4f952c01a52f6101d00543fc9edff6))
+
+### Features
+
+- Always enable path completion even if a spec isn't registered ([#176](https://github.com/versenilvis/iris/issues/176)) ([96597b](https://github.com/versenilvis/iris/commit/96597b495b2aba305b0687e9460b06fab0a44208))
+
 ## [v0.7.3](https://github.com/versenilvis/iris/releases/tag/v0.7.3) - 2026-10-09
 
 ### Features

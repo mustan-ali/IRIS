@@ -17,7 +17,9 @@ import (
 
 // MergeResults collects and dedupes suggestions for a query and mode
 func MergeResults(query string, mode string) []spec.Suggestion {
-	maxSugg := config.Get().UI.MaxSuggestions
+	cfg := config.Get()
+	maxSugg := cfg.UI.MaxSuggestions
+	specInHistory := cfg.Core.SpecInHistory
 	seen := make(map[string]bool)
 	deduped := []spec.Suggestion{}
 	normalizedQuery := strings.TrimSpace(query)
@@ -51,38 +53,84 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		aliases := spec.GetAliasesCopy()
 		histResults, _ := integration.SearchHistory(query, aliases)
 
-		// scale confidence based on recency (index in histResults) so the most recent commands stay on top
-		baseConf := 75
 		for i, h := range histResults {
-			conf := max(baseConf-(i*2), 60)
-			
+			var conf int
+			switch {
+			case h.Tier <= 2:
+				conf = max(75-(i*2), 65)
+			case h.Tier == 3:
+				conf = max(70-(i*2), 60)
+			default:
+				conf = max(45-(i*2), 30)
+			}
+
 			icon := "history"
 			if h.Source == "atuin" {
 				icon = "atuin"
 			}
-			
+
 			addSuggestion(spec.Suggestion{
-				Cmd:        h.Cmd,
-				Desc:       h.Source,
-				Icon:       icon,
-				Source:     h.Source,
-				Confidence: conf,
+				Cmd:          historyText(h.Cmd),
+				Desc:         h.Source,
+				Icon:         icon,
+				Source:       h.Source,
+				LastUsedUnix: h.LastUsedUnix,
+				Confidence:   conf,
 			})
+		}
+
+		// only boost a spec suggestion above history when the user has typed
+		// enough of it to be specific (coverage >= 70%). this avoids short queries
+		// like "git" pulling up system binaries above real history commands.
+		if specInHistory && normalizedQuery != "" {
+			qLen := len(normalizedQuery)
+			for _, s := range cmdResults {
+				if s.Cmd == "" || s.Icon == "system" || s.Desc == "system command" {
+					continue
+				}
+				cLen := len(s.Cmd)
+				if cLen == 0 {
+					continue
+				}
+				coverage := float64(qLen) / float64(cLen)
+				if coverage >= 0.70 && strings.HasPrefix(strings.ToLower(s.Cmd), strings.ToLower(normalizedQuery)) {
+					s.Confidence = 85
+					if s.Source == "" {
+						s.Source = "spec"
+					}
+					addSuggestion(s)
+				}
+			}
 		}
 	}
 
-	for _, s := range cmdResults {
-		addSuggestion(s)
+	if mode != "history" || specInHistory {
+		for _, s := range cmdResults {
+			addSuggestion(s)
+		}
 	}
 
+	injectAISuggestion(&deduped, seen, normalizedQuery)
+
 	if mode == "history" && normalizedQuery == "" {
+		sort.SliceStable(deduped, func(i, j int) bool {
+			return deduped[i].Confidence > deduped[j].Confidence
+		})
+		if aiSugg := GetCurrentAISuggestion(); aiSugg != nil {
+			for i, s := range deduped {
+				if s.Cmd == aiSugg.Cmd && s.Source == "ai" {
+					if i > 0 {
+						deduped = append([]spec.Suggestion{s}, append(deduped[:i], deduped[i+1:]...)...)
+					}
+					break
+				}
+			}
+		}
 		if len(deduped) > maxSugg {
 			return deduped[:maxSugg]
 		}
 		return deduped
 	}
-
-	injectAISuggestion(&deduped, seen, normalizedQuery)
 
 	var finalResults []spec.Suggestion
 	if mode == "history" {
@@ -97,7 +145,7 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		if len(tokens) > 0 {
 			rootCmd = tokens[0]
 		}
-		
+
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		store, _ := scoring.GetFrecencyStore()
@@ -110,6 +158,17 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		}
 	}
 
+	if aiSugg := GetCurrentAISuggestion(); aiSugg != nil {
+		for i, s := range finalResults {
+			if s.Cmd == aiSugg.Cmd && s.Source == "ai" {
+				if i > 0 {
+					finalResults = append([]spec.Suggestion{s}, append(finalResults[:i], finalResults[i+1:]...)...)
+				}
+				break
+			}
+		}
+	}
+
 	if len(finalResults) > maxSugg {
 		return finalResults[:maxSugg]
 	}
@@ -119,19 +178,26 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 func injectAISuggestion(deduped *[]spec.Suggestion, seen map[string]bool, normalizedQuery string) {
 	if aiSugg := GetCurrentAISuggestion(); aiSugg != nil {
 		normalizedCmd := strings.TrimSpace(aiSugg.Cmd)
-		if normalizedCmd != "" && normalizedCmd != normalizedQuery && strings.HasPrefix(strings.ToLower(normalizedCmd), strings.ToLower(normalizedQuery)) {
-			if !seen[aiSugg.Cmd] {
-				seen[aiSugg.Cmd] = true
-				*deduped = append(*deduped, *aiSugg)
-			} else {
-				for i, item := range *deduped {
-					if item.Cmd == aiSugg.Cmd && aiSugg.Confidence > item.Confidence {
-						(*deduped)[i].Confidence = aiSugg.Confidence
-						if (*deduped)[i].Source == "" || (*deduped)[i].Source == "spec" || (*deduped)[i].Source == "history" {
-							(*deduped)[i].Source = "ai"
-						}
-						break
-					}
+		if normalizedCmd == "" || normalizedCmd == normalizedQuery {
+			return
+		}
+		if normalizedQuery != "" && !strings.HasPrefix(strings.ToLower(normalizedCmd), strings.ToLower(normalizedQuery)) {
+			// allow in-buffer fix when subcommand or flags differ but root command matches
+			qTokens := strings.Fields(normalizedQuery)
+			cTokens := strings.Fields(normalizedCmd)
+			if len(qTokens) == 0 || len(cTokens) == 0 || !strings.EqualFold(qTokens[0], cTokens[0]) {
+				return
+			}
+		}
+
+		if !seen[aiSugg.Cmd] {
+			seen[aiSugg.Cmd] = true
+			*deduped = append(*deduped, *aiSugg)
+		} else {
+			for i, item := range *deduped {
+				if item.Cmd == aiSugg.Cmd {
+					(*deduped)[i] = *aiSugg
+					break
 				}
 			}
 		}

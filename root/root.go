@@ -82,7 +82,7 @@ func init() {
 			cfg := config.Get()
 			logger.Debugf("IRIS loaded config: shell=%q, shell-login=%v, mode=%q, ghost-text=%v, max-suggestions=%d", cfg.Core.Shell, cfg.Core.ShellLogin, cfg.Core.Mode, cfg.UI.GhostText, cfg.UI.MaxSuggestions)
 		}
-		_ = spec.LoadUserSpecs(spec.GetUserSpecsDir())
+		_ = spec.LoadSpecs(spec.GetCachedSpecsDir(), spec.GetUserSpecsDir())
 	}
 	cli.Register(rootCmd, Version)
 }
@@ -221,8 +221,7 @@ func runWatchdog() {
 			os.Exit(2)
 		}
 
-		var exitErr *exec.ExitError
-		if errors.As(errWait, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](errWait); ok {
 			os.Exit(exitErr.ExitCode())
 		}
 		os.Exit(1)
@@ -281,8 +280,7 @@ func Execute() {
 		fromFlag = true
 	}
 	if _, dirErr := config.ConfigDir(); dirErr != nil {
-		var badDir *config.ConfigDirError
-		if errors.As(dirErr, &badDir) {
+		if badDir, ok := errors.AsType[*config.ConfigDirError](dirErr); ok {
 			if fromFlag {
 				badDir.Source = configDirFlag
 			}

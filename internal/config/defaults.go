@@ -14,7 +14,9 @@ func DefaultConfig() *Config {
 			Debug:             false,
 			ExpandAlias:       true,
 			AutoExecute:       false,
+			AutoClose:         false,
 			CobraProbeEnabled: true,
+			SpecInHistory:     true,
 			NavigateClosed:    "history",
 		},
 		UI: UIConfig{
@@ -57,6 +59,8 @@ func DefaultConfig() *Config {
 			SelectSuggestion: "tab",
 			NavigateUp:       "up",
 			NavigateDown:     "down",
+			AIToggle:         "",
+			AIFix:            "",
 		},
 	}
 }

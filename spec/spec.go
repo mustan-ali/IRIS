@@ -1,6 +1,9 @@
 package spec
 
-import "slices"
+import (
+	"slices"
+	"sync"
+)
 
 type GeneratorFunc func(tokens []string, prefix string, partial string) []Suggestion
 
@@ -31,19 +34,36 @@ type Subcommand struct {
 
 // Option represents a command flag or option
 type Option struct {
-	Name        string
-	Description string
-	Priority    int
+	Name          string
+	Description   string
+	Priority      int
+	TakesArg      bool
+	OptionalArg   bool
+	AllowAttached bool
+	ArgName       string
+	Choices       []string
+	Generator     GeneratorFunc
+	MachineOutput bool
+}
+
+func (o *Option) ConsumesArg() bool {
+	if o == nil {
+		return false
+	}
+	return o.TakesArg || o.OptionalArg || len(o.Choices) > 0 || o.Generator != nil
 }
 
 // Suggestion represents an item in the suggestion menu
 type Suggestion struct {
-	Cmd        string
-	Desc       string
-	Icon       string
-	Source     string // "history", "spec", "ai"
-	Confidence int    // 0-100
-	Priority   int    // static author priority
+	Cmd          string
+	Desc         string
+	Icon         string
+	Source       string // "history", "spec", "ai"
+	Confidence   int    // 0-100
+	Priority     int    // static author priority
+	NoSpace      bool
+	IsFile       bool
+	LastUsedUnix int64 `json:",omitempty"`
 }
 
 var Registry = map[string]*Spec{}
@@ -64,6 +84,9 @@ func Register(s *Spec) {
 		duplicateNames = append(duplicateNames, s.Name)
 	}
 	Registry[s.Name] = s
+	if builtinSnapshot != nil {
+		builtinSnapshot[s.Name] = s
+	}
 }
 
 // DuplicateNames returns the spec names that were registered more than once.
@@ -77,4 +100,6 @@ func DuplicateNames() []string {
 func ResetRegistry() {
 	Registry = make(map[string]*Spec)
 	duplicateNames = nil
+	builtinSnapshot = nil
+	builtinOnce = sync.Once{}
 }

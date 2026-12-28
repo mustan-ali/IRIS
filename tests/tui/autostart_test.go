@@ -1,90 +1,118 @@
 package tui
 
 import (
-	"bytes"
 	"context"
-	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/creack/pty"
+	"github.com/Gaurav-Gosain/tuitest"
 )
 
 func TestAutostartDoesNotSwallowCommand(t *testing.T) {
-	bin := binary(t)
+	for _, tc := range []struct {
+		shell string
+		flag  string
+	}{
+		{"bash", "--norc"},
+		{"zsh", "-f"},
+	} {
+		t.Run(tc.shell, func(t *testing.T) {
+			shell, err := exec.LookPath(tc.shell)
+			if err != nil {
+				t.Skipf("%s not installed", tc.shell)
+			}
+			home := t.TempDir()
+			env := []string{"HOME=" + home, "ZDOTDIR=" + home, "IRIS_UPDATER_CHECK_ON_STARTUP=false"}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary(t), "init", tc.shell)
+			cmd.Env = append(cmd.Environ(), env...)
+			initScript, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("iris init %s: %v", tc.shell, err)
+			}
 
-	t.Run("bash", func(t *testing.T) {
-		if _, err := exec.LookPath("bash"); err != nil {
-			t.Skip("bash not installed")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+			script := string(initScript) + "\nprintf \"%s\\n\" RAN_SHELL_COMMAND"
+			term := tuitest.StartT(t, []string{shell, tc.flag, "-i", "-c", script},
+				tuitest.WithEnv(env...), tuitest.WithDir(home))
+			if err := term.WaitFor(func(s tuitest.Screen) bool {
+				code, exited := s.ExitCode()
+				return exited && code == 0 && strings.Contains(s.Text(), "RAN_SHELL_COMMAND")
+			}, 5*time.Second); err != nil {
+				t.Fatalf("shell did not run the command and exit normally: %v", err)
+			}
+		})
+	}
+}
 
-		initScript, err := exec.CommandContext(ctx, bin, "init", "bash").Output()
+func TestAutostartSkippedInHerdrPane(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh"} {
+		shellPath, err := exec.LookPath(shell)
 		if err != nil {
-			t.Fatalf("iris init bash: %v", err)
+			t.Skipf("%s not installed", shell)
 		}
-		cmd := exec.CommandContext(ctx, "bash", "--norc", "-i", "-c", string(initScript)+"\necho RAN_BASH_42")
-		ptmx, err := pty.Start(cmd)
-		if err != nil {
-			t.Fatalf("starting bash in pty: %v", err)
-		}
-		defer func() { _ = ptmx.Close() }()
+		for _, herdr := range []bool{false, true} {
+			name, want := shell+"/plain", "FAKE_IRIS_EXEC"
+			if herdr {
+				name, want = shell+"/herdr", "AUTOSTART_SKIPPED"
+			}
+			t.Run(name, func(t *testing.T) {
+				home := t.TempDir()
+				fake := t.TempDir()
+				if err := os.WriteFile(filepath.Join(fake, "iris"),
+					[]byte("#!/bin/sh\nprintf '%s\\n' FAKE_IRIS_EXEC\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
 
-		var out bytes.Buffer
-		done := make(chan error, 1)
-		go func() {
-			_, errCopy := io.Copy(&out, ptmx)
-			done <- errCopy
-		}()
+				env := []string{"HOME=" + home, "ZDOTDIR=" + home, "IRIS_UPDATER_CHECK_ON_STARTUP=false"}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, binary(t), "init", shell)
+				cmd.Env = append(cmd.Environ(), env...)
+				initScript, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("iris init %s: %v", shell, err)
+				}
 
-		select {
-		case <-ctx.Done():
-			_ = cmd.Process.Kill()
-			t.Fatalf("timed out waiting for bash command, output:\n%s", out.String())
-		case <-done:
-		}
+				// no -c: it sets BASH/ZSH_EXECUTION_STRING, so the autostart
+				// would skip for the wrong reason
+				rc := "unset IRIS_PID IRIS_FD IRIS_TTY IRIS_IS_CHILD IRIS_RESCUE\n" + string(initScript) +
+					"\nprintf '%s\\n' AUTOSTART_SKIPPED\nexit 0\n"
+				rcPath := filepath.Join(home, "."+shell+"rc")
+				if err := os.WriteFile(rcPath, []byte(rc), 0o644); err != nil {
+					t.Fatal(err)
+				}
 
-		if !bytes.Contains(out.Bytes(), []byte("RAN_BASH_42")) {
-			t.Fatalf("expected output to contain RAN_BASH_42, got:\n%s", out.String())
-		}
-	})
+				var argv []string
+				if shell == "bash" {
+					argv = []string{shellPath, "--noprofile", "--rcfile", rcPath, "-i"}
+				} else {
+					isolateZshConfig(t, home)
+					argv = []string{shellPath, "-i"}
+				}
 
-	t.Run("zsh", func(t *testing.T) {
-		if _, err := exec.LookPath("zsh"); err != nil {
-			t.Skip("zsh not installed")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+				env = append(env, "PATH="+fake+":"+os.Getenv("PATH"), "TERM=xterm-256color")
+				if herdr {
+					env = append(env, "HERDR_ENV=1")
+				} else {
+					env = append(env, "HERDR_ENV=")
+				}
 
-		initScript, err := exec.CommandContext(ctx, bin, "init", "zsh").Output()
-		if err != nil {
-			t.Fatalf("iris init zsh: %v", err)
+				term := tuitest.StartT(t, argv, tuitest.WithEnv(env...), tuitest.WithDir(home))
+				if err := term.WaitFor(func(s tuitest.Screen) bool {
+					code, exited := s.ExitCode()
+					return exited && code == 0 && strings.Contains(s.Text(), want)
+				}, 5*time.Second); err != nil {
+					t.Fatalf("%s: want %q: %v\n%s", shell, want, err, term.Snapshot())
+				}
+				if herdr && strings.Contains(term.Snapshot(), "FAKE_IRIS_EXEC") {
+					t.Fatalf("iris ran inside a herdr pane\n%s", term.Snapshot())
+				}
+			})
 		}
-		cmd := exec.CommandContext(ctx, "zsh", "-f", "-i", "-c", string(initScript)+"\necho RAN_ZSH_42")
-		ptmx, err := pty.Start(cmd)
-		if err != nil {
-			t.Fatalf("starting zsh in pty: %v", err)
-		}
-		defer func() { _ = ptmx.Close() }()
-
-		var out bytes.Buffer
-		done := make(chan error, 1)
-		go func() {
-			_, errCopy := io.Copy(&out, ptmx)
-			done <- errCopy
-		}()
-
-		select {
-		case <-ctx.Done():
-			_ = cmd.Process.Kill()
-			t.Fatalf("timed out waiting for zsh command, output:\n%s", out.String())
-		case <-done:
-		}
-
-		if !bytes.Contains(out.Bytes(), []byte("RAN_ZSH_42")) {
-			t.Fatalf("expected output to contain RAN_ZSH_42, got:\n%s", out.String())
-		}
-	})
+	}
 }
